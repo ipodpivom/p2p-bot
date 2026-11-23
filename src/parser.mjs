@@ -87,9 +87,13 @@ export function parseOcr(result) {
   const dateLine = aligned(dateLabel, 0.025).replace(/\s*([:-])\s*/g, '$1');
   const match = dateLine.match(/(20\d{2}-\d{2}-\d{2})\s*(\d{2}:\d{2}:\d{2})/);
   if (match) order.createdAt = `${match[1]} ${match[2]}`;
-  const nickLabel = findLabel(/Никнейм|Нікнейм|Псевдон[іи]м|Nickname/i);
+  // OCR can read the Ukrainian і as !, i, l or 1 in the FIELD LABEL only.
+  // Keep the counterparty value unchanged, including USDT, dates and underscores.
+  const nickLabel = findLabel(/Н[иіi]кнейм|Псевдон[іиi!l1]м|Nickname/iu);
   if (nickLabel) {
-    const options = rightRows.filter(r => r.cy >= nickLabel.cy - 0.015 && r.cy < nickLabel.cy + 0.045 && !/UAH|USDT|\d{2}:\d{2}|20\d{2}-/.test(r.text));
+    const end = paymentLabel && paymentLabel.cy > nickLabel.cy ? Math.min(nickLabel.cy + 0.045, paymentLabel.cy - 0.015) : nickLabel.cy + 0.045;
+    const options = rightRows.filter(r => r.cy >= nickLabel.cy - 0.015 && r.cy < end &&
+      !/^(?:UAH|USDT|[-+−–]?\s*\d+(?:[,.]\d+)?\s*USDT|20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?|\d{2}:\d{2}:\d{2}|\d{15,30})$/iu.test(r.text.trim()));
     const candidate = options[0]?.words.filter(w => w.confidence >= 45 && /[\p{L}\p{N}]/u.test(w.text)).map(w => w.text).join(' ').trim();
     order.counterparty = candidate || options[0]?.text.replace(/[^\wА-Яа-яЁё.-]+$/g, '').trim() || null;
   }

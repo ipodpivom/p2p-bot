@@ -9,6 +9,38 @@ import { stripHryvniaGlyph, prepareOcrImage, hasCompletionBadge } from '../src/o
 const fixture = () => JSON.parse(readFileSync(new URL('fixtures/buy-zero-fee.json', import.meta.url)));
 const ukrainian = () => JSON.parse(readFileSync(new URL('fixtures/buy-uk-padded.json', import.meta.url)));
 const currencyBadge = () => JSON.parse(readFileSync(new URL('fixtures/buy-currency-badge.json', import.meta.url)));
+const nicknameFixture = name => JSON.parse(readFileSync(new URL(`fixtures/${name}.json`, import.meta.url)));
+
+test('Русский ник с USDT и украинская подпись Псевдон!м читаются без потери остальных полей', () => {
+  for (const [name, expected] of [
+    ['ru-nickname-usdt', { side:'buy',status:'completed',asset:'USDT',currency:'UAH',fiat:1410,price:46.7,nominal:30.19,fee:0.07,total:30.12,orderId:'20260000000000000006',createdAt:'2026-01-05 12:12:09',counterparty:'USDT_Sample__006' }],
+    ['uk-nickname', { side:'sell',status:'completed',asset:'USDT',currency:'UAH',fiat:900,price:48,nominal:18.75,fee:0.01,total:18.76,orderId:'20260000000000000008',createdAt:'2026-01-06 21:48:10',counterparty:'SampleUkrBuyer008' }],
+  ]) {
+    const order = parseOcr(nicknameFixture(name));
+    assert.deepEqual(order, expected);
+    assert.deepEqual(validate(order).errors, []);
+  }
+});
+
+test('Искажение буквы в подписи не меняет ник, включая валюту, дату и подчёркивания', () => {
+  for (const label of ['Псевдонім','Псевдон!м','Псевдонiм','Псевдонlм','Псевдон1м']) {
+    for (const name of ['USDT_Sample__006','UAH-Seller','Seller2026-01-01','Buyer12:12:09']) {
+      const input = nicknameFixture('uk-nickname');
+      for (const word of input.words) {
+        if (word.text === 'Псевдон!м') word.text = label;
+        if (word.text === 'SampleUkrBuyer008') word.text = name;
+      }
+      assert.equal(parseOcr(input).counterparty, name);
+    }
+  }
+});
+
+test('Если имя отсутствует, расположенный ниже банк не становится контрагентом', () => {
+  const input = nicknameFixture('uk-nickname');
+  input.words = input.words.filter(word => word.text !== 'SampleUkrBuyer008');
+  for (const word of input.words) if (word.y > 0.62 && word.y < 0.65) word.y -= 0.07;
+  assert.equal(parseOcr(input).counterparty, null);
+});
 
 test('Ошибка чтения UAH как uaAH не блокирует ордер с двумя проверенными знаками гривны', () => {
   const order = parseOcr(currencyBadge());

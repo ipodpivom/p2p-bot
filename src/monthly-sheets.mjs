@@ -1,6 +1,7 @@
 import { Sheets, HEADERS, a1 } from './sheets.mjs';
 import { validate, dateSerial } from './order.mjs';
-import { JOURNAL, OVERVIEW, OPENING, MARKER, MONTHLY_HEADERS, readOperation, workbookViews } from './monthly-layout.mjs';
+import { JOURNAL, OVERVIEW, OPENING, MARKER, STYLE_SUFFIX, MONTHLY_HEADERS, readOperation, workbookViews } from './monthly-layout.mjs';
+import { dashboardStyleRequests, dataStyleRequests } from './monthly-style.mjs';
 
 const string = value => ({userEnteredValue:{stringValue:String(value)}});
 const cell = value => value === '' || value == null ? {} : typeof value==='number' ? {userEnteredValue:{numberValue:value}} : string(value);
@@ -14,7 +15,9 @@ export class MonthlySheets extends Sheets {
   }
   async read(title,range){return (await this.api(`/values/${encodeURIComponent(`${a1(title)}!${range}`)}?valueRenderOption=UNFORMATTED_VALUE`)).values??[];}
   async checkMarker(title,role){
-    if((await this.read(title,'A1:A1'))[0]?.[0]!==MARKER+role)throw new Error(`Лист «${title}» уже существует с другой структурой. Он не изменён.`);
+    const marker=(await this.read(title,'A1:A1'))[0]?.[0];
+    if(marker!==MARKER+role&&marker!==MARKER+role+STYLE_SUFFIX)throw new Error(`Лист «${title}» уже существует с другой структурой. Он не изменён.`);
+    return marker;
   }
   async state(){
     const meta=await this.api('?fields=properties(locale,timeZone),sheets(properties(sheetId,title,gridProperties))');
@@ -49,27 +52,31 @@ export class MonthlySheets extends Sheets {
         });
       }
     }
-    let opening=null;
+    let opening=null,openingRows=[],estimate=null;
     if(meta.sheets.some(s=>s.properties.title===OPENING)){
-      await this.checkMarker(OPENING,'opening');const rows=await this.read(OPENING,'A4:C5');
+      await this.checkMarker(OPENING,'opening');openingRows=await this.read(OPENING,'A1:C12');const rows=openingRows.slice(3,5);
       if(rows[0]?.[0]!=='USDT'||rows[1]?.[0]!=='USDC')throw new Error('На листе начальных остатков должны быть строки USDT и USDC.');
       if(rows.every(row=>row[1]!==''&&row[1]!=null&&row[2]!==''&&row[2]!=null))opening=Object.fromEntries(rows.map(row=>[row[0],{quantity:row[1],costUAH:row[2]}]));
+      if(openingRows[7]?.[1]==='Расчетный')estimate={quantityUSDT:openingRows[8]?.[1],expenseUAH:openingRows[9]?.[1],month:String(openingRows[10]?.[1]??'')};
     }
-    return {meta,orders,opening};
+    return {meta,orders,opening,openingRows,estimate};
   }
   async inspect(){const state=await this.state();return {locale:state.meta.properties?.locale??'ru_RU',timezone:state.meta.properties?.timeZone};}
   async write(state,orders){
     if(orders.length>10000)throw new Error('В журнале больше 10000 операций. Нужно расширить предел отчётов.');
-    const {views,report}=workbookViews(orders,state.opening,this.currentMonth());
-    const openingExists=state.meta.sheets.some(s=>s.properties.title===OPENING);
-    if(!openingExists)views.push({title:OPENING,role:'opening',rows:[[MARKER+'opening'],['Остаток перед первой операцией журнала'],
-      ['Монета','Количество','Сколько гривен было потрачено'],['USDT','',''],['USDC','',''],
-      ['Если монет не было, укажи 0 и 0. Если не помнишь — оставь пустым; прибыль не будет выдумана.'],['После заполнения отправь боту /refresh.']]});
+    const {views,report}=workbookViews(orders,state.opening,this.currentMonth(),state.estimate);
+    const openingRows=state.openingRows??[];
+    views.push({title:OPENING,role:'opening',rows:[[MARKER+'opening'+STYLE_SUFFIX],['Остаток перед первой операцией журнала'],
+      ['Монета','Количество','Сколько гривен было потрачено'],openingRows[3]??['USDT','',''],openingRows[4]??['USDC','',''],
+      ['Точные начальные данные — в строках 4–5. Если не помнишь, оставь пустым. Ниже — отдельные допущения для расчетной статистики.'],['После заполнения отправь боту /refresh. Точные данные имеют приоритет над расчетным режимом.'],
+      ['Режим расчета',openingRows[7]?.[1]??'Точный'],['Расчетный старт USDT',openingRows[8]?.[1]??''],
+      ['Однократный расход, UAH',openingRows[9]?.[1]??''],['Месяц расхода',openingRows[10]?.[1]??''],
+      ['Основание',openingRows[11]?.[1]??'']]});
     const requests=[];
     let nextId=Math.max(0,...state.meta.sheets.map(s=>s.properties.sheetId))+1;
     for(const view of views){
       const existing=state.meta.sheets.find(s=>s.properties.title===view.title)?.properties;
-      if(existing)await this.checkMarker(view.title,view.role);
+      const marker=existing?await this.checkMarker(view.title,view.role):null;
       const id=existing?.sheetId??nextId++,rowCount=Math.max(existing?.gridProperties?.rowCount??0,view.rows.length+20,100),columns=21;
       if(!existing)requests.push({addSheet:{properties:{sheetId:id,title:view.title,gridProperties:{rowCount,columnCount:columns,frozenRowCount:view.role==='opening'?3:12}}}});
       else{
@@ -77,32 +84,17 @@ export class MonthlySheets extends Sheets {
         if(existing.gridProperties.columnCount<columns)requests.push({appendDimension:{sheetId:id,dimension:'COLUMNS',length:columns-existing.gridProperties.columnCount}});
       }
       requests.push({updateCells:{range:{sheetId:id,startRowIndex:0,endRowIndex:rowCount,startColumnIndex:0,endColumnIndex:columns},rows:Array.from({length:rowCount},(_,row)=>({values:Array.from({length:columns},(_,column)=>cell(view.rows[row]?.[column]))})),fields:'userEnteredValue'}});
-      if(!existing){
-        const range=(r1,r2,c1,c2)=>({sheetId:id,startRowIndex:r1,endRowIndex:r2,startColumnIndex:c1,endColumnIndex:c2});
-        requests.push({updateDimensionProperties:{range:{sheetId:id,dimension:'ROWS',startIndex:0,endIndex:1},properties:{hiddenByUser:true},fields:'hiddenByUser'}});
-        requests.push({repeatCell:{range:range(0,rowCount,0,columns),cell:{userEnteredFormat:{textFormat:{fontFamily:'Arial',fontSize:10},verticalAlignment:'MIDDLE',numberFormat:{type:'NUMBER',pattern:'0.00######'}}},fields:'userEnteredFormat'}});
-        const headerRow=view.role==='opening'?2:11;
-        requests.push({repeatCell:{range:range(headerRow,headerRow+1,0,columns),cell:{userEnteredFormat:{backgroundColor:{red:.9,green:.92,blue:.95},textFormat:{bold:true},wrapStrategy:'WRAP'}},fields:'userEnteredFormat'}});
-        requests.push({updateDimensionProperties:{range:{sheetId:id,dimension:'COLUMNS',startIndex:0,endIndex:columns},properties:{pixelSize:155},fields:'pixelSize'}});
-        requests.push({repeatCell:{range:range(1,3,0,columns),cell:{userEnteredFormat:{wrapStrategy:'WRAP'}},fields:'userEnteredFormat.wrapStrategy'}});
-        for(const row of view.role==='opening'?[1,5,6]:[1,2])requests.push({mergeCells:{range:range(row,row+1,0,columns),mergeType:'MERGE_ROWS'}});
-        if(view.role!=='opening')requests.push({repeatCell:{range:range(3,10,0,columns),cell:{userEnteredFormat:{wrapStrategy:'WRAP'}},fields:'userEnteredFormat.wrapStrategy'}});
-        requests.push({repeatCell:{range:range(1,2,0,columns),cell:{userEnteredFormat:{textFormat:{bold:true,fontSize:14}}},fields:'userEnteredFormat.textFormat'}});
-        for(const [startIndex,endIndex,pixelSize] of view.role==='opening'?[[1,2,30],[2,3,42],[5,7,40]]:[[1,2,30],[2,3,40],[3,10,34],[11,12,52]])requests.push({updateDimensionProperties:{range:{sheetId:id,dimension:'ROWS',startIndex,endIndex},properties:{pixelSize},fields:'pixelSize'}});
+      if(marker!==MARKER+view.role+STYLE_SUFFIX)requests.push(...dashboardStyleRequests(id,view.role,rowCount));
+      requests.push(...dataStyleRequests(id,view.role,rowCount));
+      if(view.role==='journal'){
+        requests.push({setDataValidation:{range:{sheetId:id,startRowIndex:12,endRowIndex:rowCount,startColumnIndex:2,endColumnIndex:3},rule:{condition:{type:'ONE_OF_LIST',values:['Покупка','Продажа','Конвертация'].map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true}}});
       }
-      if(view.role!=='opening'&&view.role!=='overview'){
-        const range={sheetId:id,startRowIndex:12,endRowIndex:rowCount};
-        requests.push({repeatCell:{range:{...range,startColumnIndex:1,endColumnIndex:2},cell:{userEnteredFormat:{numberFormat:{type:'DATE_TIME',pattern:'yyyy-mm-dd hh:mm:ss'}}},fields:'userEnteredFormat.numberFormat'}});
-        requests.push({repeatCell:{range:{...range,startColumnIndex:14,endColumnIndex:15},cell:{userEnteredFormat:{numberFormat:{type:'TEXT',pattern:'@'}}},fields:'userEnteredFormat.numberFormat'}});
-        if(view.role==='journal')requests.push({setDataValidation:{range:{...range,startColumnIndex:2,endColumnIndex:3},rule:{condition:{type:'ONE_OF_LIST',values:['Покупка','Продажа','Конвертация'].map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true}}});
-        for(const [startColumnIndex,endColumnIndex] of [[7,9],[15,17],[19,21]])requests.push({repeatCell:{range:{...range,startColumnIndex,endColumnIndex},cell:{userEnteredFormat:{numberFormat:{type:'NUMBER',pattern:'0.00'}}},fields:'userEnteredFormat.numberFormat'}});
-      }
+      if(view.role==='opening')requests.push({setDataValidation:{range:{sheetId:id,startRowIndex:7,endRowIndex:8,startColumnIndex:1,endColumnIndex:2},rule:{condition:{type:'ONE_OF_LIST',values:['Точный','Расчетный'].map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true}}});
       if(view.role==='overview'){
         this.overviewId=id;
-        for(const [startColumnIndex,endColumnIndex] of [[1,4],[7,9]])requests.push({repeatCell:{range:{sheetId:id,startRowIndex:12,endRowIndex:rowCount,startColumnIndex,endColumnIndex},cell:{userEnteredFormat:{numberFormat:{type:'NUMBER',pattern:'0.00'}}},fields:'userEnteredFormat.numberFormat'}});
         requests.push({updateSheetProperties:{properties:{sheetId:id,index:0},fields:'index'}});
       }
-      if(view.role!=='opening')requests.push({setBasicFilter:{filter:{range:{sheetId:id,startRowIndex:11,endRowIndex:Math.max(view.rows.length,13),startColumnIndex:0,endColumnIndex:view.role==='overview'?9:columns}}}});
+      if(view.role!=='opening')requests.push({setBasicFilter:{filter:{range:{sheetId:id,startRowIndex:11,endRowIndex:Math.max(view.rows.length,13),startColumnIndex:0,endColumnIndex:view.role==='overview'?9:view.role==='journal'?columns:13}}}});
     }
     await this.api(':batchUpdate',{method:'POST',body:JSON.stringify({requests})});
     return report;
@@ -127,7 +119,7 @@ export class MonthlySheets extends Sheets {
   });}
   async summary(){
     const report=await this.refresh(),t=report.totals;
-    return `Общая статистика:\nПокупки: ${t.purchasesUAH} ₴\nПродажи после расходов: ${t.proceedsUAH} ₴\nПрибыль: ${t.realizedProfitUAH??'нужна сверка начальных остатков'}${t.realizedProfitUAH==null?'':' ₴'}\nКонвертаций: ${t.conversions}\nОстаток USDT: ${report.closing?.USDT.quantity??'не определён'}\nОстаток USDC: ${report.closing?.USDC.quantity??'не определён'}${report.error?`\n${report.error}`:''}`;
+    return `Общая статистика${report.estimated?' (расчетная)':''}:\nПокупки: ${t.purchasesUAH} ₴\nПродажи после расходов: ${t.proceedsUAH} ₴\nПрибыль: ${t.realizedProfitUAH??'нужна сверка начальных остатков'}${t.realizedProfitUAH==null?'':' ₴'}\nКонвертаций: ${t.conversions}\nОстаток USDT: ${report.closing?.USDT.quantity??'не определён'}\nОстаток USDC: ${report.closing?.USDC.quantity??'не определён'}${report.notice?`\n${report.notice}`:''}${report.error?`\n${report.error}`:''}`;
   }
   async tableUrl(){
     if(this.overviewId==null){

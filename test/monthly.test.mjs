@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MonthlySheets } from '../src/monthly-sheets.mjs';
 import { HEADERS } from '../src/sheets.mjs';
-import { JOURNAL,OPENING,OVERVIEW,MONTHLY_HEADERS,MARKER } from '../src/monthly-layout.mjs';
+import { JOURNAL,OPENING,OVERVIEW,MONTHLY_HEADERS,MARKER,calculateReport,MONTH_VIEW_HEADERS } from '../src/monthly-layout.mjs';
 import { dateSerial,validate } from '../src/order.mjs';
 import { Bot } from '../src/bot.mjs';
 import { Store } from '../src/store.mjs';
@@ -47,7 +47,7 @@ test('Перенос старого журнала сохраняет архив
  for(const title of [JOURNAL,OVERVIEW,OPENING,'2026-11','2026-12'])assert.ok(book.tabs.has(title),title);
  assert.equal(JSON.stringify(book.tabs.get('P2P Учет')),old);assert.equal(book.writes,1);
  assert.deepEqual(book.tabs.get(JOURNAL).rows[11],MONTHLY_HEADERS);
- assert.equal(book.tabs.get(OVERVIEW).rows[3][7],'');assert.equal(book.tabs.get(OPENING).rows[3][1],'');
+ assert.equal(book.tabs.get(OVERVIEW).rows[4][9],'');assert.equal(book.tabs.get(OPENING).rows[3][1],'');
  const choices=book.lastRequests.find(r=>r.setDataValidation)?.setDataValidation.rule.condition.values.map(v=>v.userEnteredValue);
  assert.deepEqual(choices,['Покупка','Продажа','Конвертация']);
 });
@@ -61,8 +61,36 @@ test('Известные остатки дают прибыль и перено�
  assert.deepEqual(report.months[1].opening.USDT,{quantity:'100',costUAH:'4600'});
  assert.equal(report.closing.USDT.quantity,'50');assert.equal(report.closing.USDC.quantity,'24.93');
  assert.equal(report.totals.proceedsUAH,'1200');assert.ok(Number(report.totals.realizedProfitUAH)>48);
- assert.equal(book.tabs.get('2026-12').rows[5][1],100);assert.equal(book.tabs.get(OVERVIEW).rows[7][1],50);
+ assert.ok(book.tabs.get('2026-12').rows[9][0].includes('100 USDT'));assert.equal(book.tabs.get(OVERVIEW).rows[4][4],'50 USDT');
+ assert.deepEqual(book.tabs.get('2026-12').rows[11].slice(0,13),MONTH_VIEW_HEADERS);
  const table=book.tabs.get(JOURNAL).rows;assert.equal(table[13][2],'Конвертация');assert.equal(table[13][14],'CONVERSION_001');
+});
+
+test('Явная поправка учитывается один раз, переживает обновление и не подменяет точные начальные данные',async()=>{
+ const book=new Book();await book.refresh();const opening=book.tabs.get(OPENING).rows;
+ opening[7]=['Режим расчета','Расчетный'];opening[8]=['Расчетный старт USDT',.1];opening[9]=['Однократный расход, UAH',4.6];opening[10]=['Месяц расхода','2026-11'];
+ const sale={...purchase(),side:'sell',fiat:4800,price:48,createdAt:'2026-12-01 11:00:00',orderId:'20260000000000000005'};
+ await book.save(sale);const once=await book.refresh(),twice=await book.refresh();
+ assert.equal(once.error,null);assert.equal(once.estimated,true);assert.equal(once.adjustmentUAH,'4.6');
+ assert.equal(once.totals.realizedProfitUAH,twice.totals.realizedProfitUAH);
+ assert.equal(once.months[0].realizedProfitUAH,'-4.6');assert.equal(once.months[1].adjustmentUAH,'0');
+ assert.equal(book.tabs.get(OPENING).rows[8][1],.1);assert.equal(book.tabs.get(OPENING).rows[3][1],'');
+ assert.ok((await book.summary()).includes('расчетная'));
+ book.fillOpening();const exact=await book.refresh();assert.equal(exact.estimated,false);assert.equal(exact.totals.realizedProfitUAH,'200');
+});
+
+test('Расчетный режим покрывает только выбранный старт и сохраняет запрет дальнейшего недостатка монет',()=>{
+ const sale={...purchase(),side:'sell',total:100.2,nominal:100.2,fiat:4809.6,price:48,createdAt:'2026-12-01 11:00:00',orderId:'20260000000000000005'};
+ const report=calculateReport([purchase(),sale],null,'2026-12',{quantityUSDT:.1,expenseUAH:4.6,month:'2026-11'});
+ assert.ok(report.error.includes('Недостаточен'));assert.equal(report.totals.realizedProfitUAH,null);
+});
+
+test('Переоформление выполняется один раз; повторное обновление не множит правила и не портит архив',async()=>{
+ const book=new Book(),archive=JSON.stringify(book.tabs.get('P2P Учет'));await book.refresh();
+ assert.ok(book.lastRequests.some(r=>r.unmergeCells));assert.ok(book.lastRequests.some(r=>r.addConditionalFormatRule));
+ await book.refresh();assert.ok(!book.lastRequests.some(r=>r.unmergeCells));assert.ok(!book.lastRequests.some(r=>r.addConditionalFormatRule));
+ assert.equal(JSON.stringify(book.tabs.get('P2P Учет')),archive);
+ for(const request of book.lastRequests){assert.equal(Object.keys(request).length,1);if(request.updateCells){const u=request.updateCells;assert.equal(u.rows.length,u.range.endRowIndex-u.range.startRowIndex);for(const row of u.rows)assert.equal(row.values.length,u.range.endColumnIndex-u.range.startColumnIndex);}}
 });
 
 test('Потерянный ответ записи и повторный ID не создают вторую операцию',async()=>{

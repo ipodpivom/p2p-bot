@@ -1,4 +1,8 @@
-export const FIELDS = ['side', 'fiat', 'price', 'nominal', 'fee', 'total', 'orderId', 'createdAt', 'counterparty'];
+export const ASSETS = ['USDT', 'USDC'];
+export const FIELDS = ['asset', 'side', 'fiat', 'price', 'nominal', 'fee', 'total', 'orderId', 'createdAt', 'counterparty'];
+export const CONVERSION_FIELDS = ['side', 'fromAsset', 'fromTotal', 'toAsset', 'toTotal', 'feeFrom', 'feeTo', 'fiatFee', 'orderId', 'createdAt'];
+export const fieldsFor = order => order.side === 'convert' ? CONVERSION_FIELDS : [...FIELDS, 'fiatFee'];
+const editable = new Set([...FIELDS, ...CONVERSION_FIELDS]);
 export const round = (n, places = 8) => Math.round((n + Number.EPSILON) * 10 ** places) / 10 ** places;
 
 export function number(text) {
@@ -20,13 +24,23 @@ export function dateSerial(text) {
 
 export function validate(order) {
   const errors = [], warnings = [];
+  if (order.side === 'convert') {
+    if (order.status !== 'completed') errors.push('нужна уже выполненная конвертация');
+    if (!ASSETS.includes(order.fromAsset) || !ASSETS.includes(order.toAsset) || order.fromAsset === order.toAsset) errors.push('конвертация должна быть между USDT и USDC');
+    for (const field of ['fromTotal','toTotal']) if (!Number.isFinite(Number(order[field])) || Number(order[field]) <= 0) errors.push(`${field}: нужно число больше нуля`);
+    for (const field of ['feeFrom','feeTo','fiatFee']) if (order[field] != null && (!Number.isFinite(Number(order[field])) || Number(order[field]) < 0)) errors.push(`${field}: нужно число не меньше нуля`);
+    if (!validDate(order.createdAt)) errors.push('createdAt: YYYY-MM-DD HH:mm:ss');
+    if (typeof order.orderId !== 'string' || !/^[A-Za-z0-9_-]{6,100}$/.test(order.orderId)) errors.push('orderId: укажи ID выполненной конвертации');
+    return { errors, warnings };
+  }
   if (!['buy', 'sell'].includes(order.side)) errors.push('тип: buy или sell');
   if (order.status !== 'completed') errors.push('на скриншоте нет подтверждения «Завершено»');
-  if (order.asset !== 'USDT' || order.currency !== 'UAH') errors.push('поддерживаются только USDT / UAH');
+  if (!ASSETS.includes(order.asset) || order.currency !== 'UAH') errors.push('поддерживаются только USDT/UAH и USDC/UAH');
   for (const key of ['fiat', 'price', 'nominal', 'total']) {
     if (!Number.isFinite(order[key]) || order[key] <= 0) errors.push(`${key}: нужно число больше нуля`);
   }
   if (!Number.isFinite(order.fee) || order.fee < 0) errors.push('fee: нужна комиссия ≥ 0');
+  if (order.fiatFee != null && (!Number.isFinite(Number(order.fiatFee)) || Number(order.fiatFee) < 0)) errors.push('fiatFee: расходы в гривнах должны быть не меньше нуля');
   if (typeof order.orderId !== 'string' || !/^\d{15,30}$/.test(order.orderId)) errors.push('orderId: нужны все цифры номера ордера в текстовом виде');
   if (!validDate(order.createdAt)) errors.push('createdAt: YYYY-MM-DD HH:mm:ss');
   if (typeof order.counterparty !== 'string' || !order.counterparty.trim() || order.counterparty.length > 120) errors.push('counterparty: укажи контрагента');
@@ -37,16 +51,26 @@ export function validate(order) {
   }
   if (order.fiat > 0 && order.price > 0 && order.nominal > 0) {
     const difference = Math.abs(order.fiat / order.price - order.nominal);
-    if (difference > 0.02) errors.push('fiat / price отличается от nominal более чем на 0,02 USDT');
+    if (difference > 0.02) errors.push(`fiat / price отличается от nominal более чем на 0,02 ${order.asset ?? 'монеты'}`);
   }
   return { errors, warnings };
 }
 
-const labels = { side: 'Тип', fiat: 'Сумма, ₴', price: 'Курс ордера', nominal: 'Номинал без комиссии, USDT', fee: 'Комиссия, USDT', total: 'Зачислено / списано, USDT', orderId: '№ ордера', createdAt: 'Дата и время', counterparty: 'Контрагент' };
+const labels = { asset: 'Монета', side: 'Тип', fiat: 'Сумма, ₴', price: 'Курс ордера', nominal: 'Номинал без комиссии', fee: 'Комиссия', total: 'Зачислено / списано', orderId: '№ ордера', createdAt: 'Дата и время', counterparty: 'Контрагент' };
 export function preview(order, id) {
   const result = validate(order);
-  return [`Ордер ${id}`, ...FIELDS.map(key => `${labels[key]}: ${key === 'side' ? ({ buy: 'Покупка', sell: 'Продажа' }[order.side] ?? 'не распознано') : (order[key] ?? 'не распознано')}`),
-    ...(order.total > 0 && order.fiat > 0 ? [`Фактический курс: ${round(order.fiat / order.total, 4)} ₴/USDT`] : []),
+  if (order.side === 'convert') return [`Конвертация ${id}`,
+    `Списано: ${order.fromTotal ?? 'не указано'} ${order.fromAsset ?? ''}`,
+    `Получено: ${order.toTotal ?? 'не указано'} ${order.toAsset ?? ''}`,
+    `Комиссия в списываемой монете: ${order.feeFrom ?? 0}`,
+    `Комиссия в получаемой монете: ${order.feeTo ?? 0}`,
+    `Дополнительные расходы, ₴: ${order.fiatFee ?? 0}`,
+    `ID: ${order.orderId ?? 'не указано'}`, `Дата и время: ${order.createdAt ?? 'не указано'}`,
+    ...result.errors.map(error=>`❗ ${error}`),
+    'Списано и получено — итоговые изменения баланса с учётом комиссий. Комиссии повторно не вычитаются.'].join('\n');
+  const asset = ASSETS.includes(order.asset) ? order.asset : 'монеты';
+  return [`Ордер ${id}`, ...FIELDS.map(key => `${labels[key]}${['nominal','fee','total'].includes(key) ? `, ${asset}` : ''}: ${key === 'side' ? ({ buy: 'Покупка', sell: 'Продажа' }[order.side] ?? 'не распознано') : (order[key] ?? 'не распознано')}`),
+    ...(order.total > 0 && order.fiat > 0 ? [`Фактический курс: ${round(order.fiat / order.total, 4)} ₴/${asset}`] : []),
     ...result.errors.map(e => `❗ ${e}`), ...result.warnings.map(e => `⚠ ${e}`),
     'Сверь номер, дату, суммы и комиссию со скриншотом.'].join('\n');
 }
@@ -58,8 +82,8 @@ export function applyEdit(order, text) {
   for (const line of lines) {
     const split = line.indexOf('=');
     const key = line.slice(0, split).trim(), value = line.slice(split + 1).trim();
-    if (split < 1 || !FIELDS.includes(key)) throw new Error(`Неизвестное поле: ${key}.`);
-    edited[key] = ['fiat', 'price', 'nominal', 'fee', 'total'].includes(key) ? number(value) : value;
+    if (split < 1 || !editable.has(key)) throw new Error(`Неизвестное поле: ${key}.`);
+    edited[key] = ['fiat', 'price', 'nominal', 'fee', 'total', 'fromTotal', 'toTotal', 'feeFrom', 'feeTo', 'fiatFee'].includes(key) ? number(value) : ['asset','fromAsset','toAsset'].includes(key) ? value.toUpperCase() : value;
   }
   return edited;
 }

@@ -1,7 +1,7 @@
-import { Sheets } from './sheets.mjs';
+import { MonthlySheets } from './monthly-sheets.mjs';
 
 export class UserSheets {
-  constructor(cfg, { factory = settings => new Sheets(settings), beforeWrite = () => {} } = {}) {
+  constructor(cfg, { factory = settings => new MonthlySheets(settings), beforeWrite = () => {} } = {}) {
     Object.assign(this, { cfg, factory, beforeWrite }); this.clients = new Map();
   }
   get(userId) {

@@ -61,6 +61,9 @@ try {
     } finally { clearTimeout(timer); }
   } };
   const bot = new Bot({ cfg, telegram, sheets, sheetsForUser: id => registry.get(id), store, ocr });
+  // The Firestore lease is held before migrating or rebuilding any journal sheets.
+  if (sheets.refresh) await sheets.refresh();
+  let reportMonth=sheets.currentMonth?.();
   const beat = () => writeFile(join(cfg.dataDir, 'heartbeat'), String(Date.now()), { mode: 0o600 }).catch(() => {});
   await beat(); heartbeat = setInterval(beat, 15000);
   console.log('Бот запущен. Разрешены только личные чаты указанных Telegram ID.');
@@ -68,6 +71,12 @@ try {
   let failures = 0;
   while (!stopping) {
     try {
+      if(sheets.currentMonth && sheets.currentMonth()!==reportMonth){
+        for(const userId of cfg.userSpreadsheets.keys()){
+          try{await registry.get(userId).refresh();}catch{console.error('Не удалось обновить месячные листы. Доступно ручное обновление командой /refresh.');}
+        }
+        reportMonth=sheets.currentMonth();
+      }
       const updates = await telegram.call('getUpdates', { offset: Number(store.get('offset') ?? 0), timeout: 25, allowed_updates: ['message', 'callback_query'] }, 35000);
       health.lastActivity = Date.now();
       for (const update of updates) {

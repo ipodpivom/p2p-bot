@@ -85,6 +85,8 @@ export class Sheets {
   async save(order) {
     const check = validate(order);
     if (check.errors.length) throw new Error(`Сначала исправь поля: ${check.errors.join('; ')}`);
+    const journalAsset = this.cfg.asset ?? 'USDT';
+    if (order.asset !== journalAsset) throw new Error(`Лист «${this.cfg.sheetName}» предназначен для ${journalAsset}. Для ${order.asset} нужен отдельный учёт или явный пересчёт.`);
     const { sheet, locale } = await this.inspect();
     const rows = await this.values(`C13:L${sheet.gridProperties.rowCount}`);
     const existing = findExisting(rows, order);

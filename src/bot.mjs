@@ -1,5 +1,6 @@
 import { randomBytes, createHash } from 'node:crypto';
-import { preview, validate, applyEdit, FIELDS } from './order.mjs';
+import { preview, validate, applyEdit, fieldsFor, number, validDate } from './order.mjs';
+const conversionSteps=['fromTotal','toTotal','feeFrom','feeTo','fiatFee','createdAt','orderId'];
 
 export function buttons(id, order) {
   const rows = [];
@@ -13,6 +14,51 @@ export class Bot {
   sheetId(userId) { return this.cfg.userSpreadsheets?.get(String(userId)) ?? this.cfg.spreadsheetId; }
   personalSheets(userId) { return this.sheetsForUser ? this.sheetsForUser(String(userId)) : this.sheets; }
   async show(draft) { return this.telegram.send(draft.chatId, preview(draft.order, draft.id), buttons(draft.id, draft.order)); }
+  async savedMessage(draft){
+    const client=this.personalSheets(draft.userId);
+    if(client.locate){
+      try{const actual=await client.locate(draft.order);if(actual)return `Этот ордер уже обработан. Лист «${actual.sheetName}», строка ${actual.row}.`;}catch{}
+      return `Этот ордер был обработан ранее. Проверь журнал и архив; сохранённый номер строки — ${draft.row}.`;
+    }
+    return `Этот скриншот уже обработан. Строка ${draft.row}.`;
+  }
+  async editPrompt(draft) {
+    const example=draft.order.side==='convert'?'fromTotal=100\ntoTotal=99.86\nfeeFrom=0\nfeeTo=0\nfiatFee=0\norderId=ID_из_истории\ncreatedAt=2026-12-03 12:00:00':'fiat=660\nnominal=14.32\nfee=0.07\ntotal=14.25\nfiatFee=0';
+    const instruction=draft.order.side==='convert'?'Укажи данные уже выполненной конвертации. fromTotal — всё списание с комиссией; toTotal — сколько пришло после комиссии.':'Ответь исправленными полями, каждое с новой строки.';
+    const prompt=await this.telegram.send(draft.chatId,`${instruction}\nНапример:\n${example}\n\nПоля: ${fieldsFor(draft.order).join(', ')}\nside: buy/sell/convert. Монеты: USDT/USDC. Отмена: /cancel`,{force_reply:true,selective:true});
+    await this.store.set(`edit:${draft.userId}`,JSON.stringify({id:draft.id,messageId:prompt.message_id}));
+  }
+  async conversionPrompt(draft,index){
+    const o=draft.order,prompts={
+      fromTotal:`Сколько ${o.fromAsset} всего списалось с баланса? Укажи итог с учётом комиссии.`,
+      toTotal:`Сколько ${o.toAsset} реально пришло на баланс после комиссии?`,
+      feeFrom:`Комиссия в ${o.fromAsset}: сколько? Если её не было — 0. Эта сумма уже включена в списание и повторно не вычитается.`,
+      feeTo:`Комиссия в ${o.toAsset}: сколько? Если её не было — 0. Полученная сумма уже должна быть за вычетом этой комиссии.`,
+      fiatFee:'Были дополнительные расходы в гривнах? Введи сумму или 0.',
+      createdAt:'Укажи время выполненной конвертации из истории Binance. Формат: 2026-12-03 12:30:00.',
+      orderId:'Скопируй ID этой выполненной конвертации из истории Binance.',
+    };
+    const prompt=await this.telegram.send(draft.chatId,prompts[conversionSteps[index]],{force_reply:true,selective:true});
+    await this.store.set(`convert:${draft.userId}`,JSON.stringify({id:draft.id,index,messageId:prompt.message_id}));
+  }
+  async conversionReply(draft,session,text){
+    const key=conversionSteps[session.index],order={...draft.order};
+    let value=text.trim();
+    if(key==='createdAt'){
+      if(!validDate(value)){await this.telegram.send(draft.chatId,'Не получилось прочитать дату и время. Нужны год, месяц, день и время с секундами.');await this.conversionPrompt(draft,session.index);return;}
+    }else if(key==='orderId'){
+      if(!/^[A-Za-z0-9_-]{6,100}$/.test(value)){await this.telegram.send(draft.chatId,'Нужен ID из истории конвертаций, без пробелов.');await this.conversionPrompt(draft,session.index);return;}
+    }else{
+      if(/[.,]\d{9,}/.test(value)){await this.telegram.send(draft.chatId,'Допустимо до 8 знаков после запятой.');await this.conversionPrompt(draft,session.index);return;}
+      value=number(value);
+      if(value==null||value<0||(['fromTotal','toTotal'].includes(key)&&value===0)){
+        await this.telegram.send(draft.chatId,'Укажи число. Можно использовать точку или запятую.');await this.conversionPrompt(draft,session.index);return;
+      }
+    }
+    order[key]=value;await this.store.edit(draft.id,draft.userId,order);
+    if(session.index+1<conversionSteps.length)await this.conversionPrompt({...draft,order},session.index+1);
+    else{await this.store.set(`convert:${draft.userId}`,'');await this.show({...draft,order});}
+  }
   authorized(user, chat) { return user && this.cfg.allowedIds.has(String(user.id)) && chat?.type === 'private'; }
   async handle(update) {
     if (update.callback_query) return this.callback(update.callback_query);
@@ -28,16 +74,27 @@ export class Bot {
       return;
     }
     if (['/start', '/help'].includes(command)) {
-      await this.telegram.send(chatId, 'Отправь полный скриншот завершённого Binance P2P ордера USDT/UAH. Лучше как файл без сжатия. Я покажу поля для подтверждения и запишу ордер в твою личную таблицу.\n\n/table — твоя таблица\n/pending — твои незаписанные ордера\n/stats — показатели твоей таблицы\n/id — твой ID\n/cancel — выйти из режима исправления\n\nПокупка: nominal − fee = total. Продажа: nominal + fee = total.'); return;
+      await this.telegram.send(chatId, 'Отправь полный скриншот завершённого Binance P2P ордера USDT/UAH или USDC/UAH. Лучше как файл без сжатия. Я покажу поля для подтверждения и запишу ордер в твою личную таблицу.\n\n/convert — добавить выполненную конвертацию\n/table — твоя таблица\n/pending — твои незаписанные ордера\n/stats — общая статистика\n/refresh — обновить месяцы после ручных изменений\n/id — твой ID\n/cancel — выйти из режима исправления\n\nПокупка: nominal − fee = total. Продажа: nominal + fee = total.'); return;
     }
-    if (command === '/cancel') { await this.store.set(`edit:${userId}`, ''); await this.telegram.send(chatId, 'Режим исправления закрыт.'); return; }
-    if (command === '/table') { await this.telegram.send(chatId, `Твоя таблица: https://docs.google.com/spreadsheets/d/${this.sheetId(userId)}/edit`); return; }
+    if (command === '/cancel') { await this.store.set(`edit:${userId}`, '');await this.store.set(`convert:${userId}`,''); await this.telegram.send(chatId, 'Ввод данных закрыт.'); return; }
+    if (command === '/table') { try{const client=this.personalSheets(userId),url=client.tableUrl?await client.tableUrl():`https://docs.google.com/spreadsheets/d/${this.sheetId(userId)}/edit`;await this.telegram.send(chatId,`Твоя таблица: ${url}`);}catch(error){await this.telegram.send(chatId,error.message);}return; }
     if (command === '/stats') { try { await this.telegram.send(chatId, await this.personalSheets(userId).summary()); } catch (e) { await this.telegram.send(chatId, e.message); } return; }
+    if (command === '/refresh') { try { const report=await this.personalSheets(userId).refresh();await this.telegram.send(chatId,report.error?`Листы обновлены. ${report.error}`:'Месяцы, остатки и общая статистика обновлены.'); } catch(e){await this.telegram.send(chatId,e.message);}return; }
+    if (command === '/convert') {
+      const draft={id:randomBytes(6).toString('hex'),userId,chatId,hash:`manual-${randomBytes(12).toString('hex')}`,spreadsheetId:this.sheetId(userId),order:{side:'convert',status:'completed',feeFrom:0,feeTo:0,fiatFee:0}};
+      await this.store.create(draft);await this.store.set(`edit:${userId}`,'');await this.store.set(`convert:${userId}`,'');
+      await this.telegram.send(chatId,'Записываем уже выполненную конвертацию. Выбери направление:',{inline_keyboard:[[{text:'USDT → USDC',callback_data:`direction:USDT:${draft.id}`},{text:'USDC → USDT',callback_data:`direction:USDC:${draft.id}`}]]});return;
+    }
     if (command === '/pending') {
       const drafts = this.store.pending(userId);
       if (!drafts.length) await this.telegram.send(chatId, 'Нет ордеров, ожидающих подтверждения.');
       for (const draft of drafts) await this.show(draft);
       return;
+    }
+    const wizard=this.store.get(`convert:${userId}`);
+    if(wizard&&m.text){
+      const session=JSON.parse(wizard),draft=this.store.draft(session.id,userId);
+      if(draft?.status==='pending'&&m.reply_to_message?.message_id===session.messageId){await this.conversionReply(draft,session,m.text);return;}
     }
     const editMatch = m.text?.match(/^\/edit(?:@\w+)?\s+([a-f0-9]{12})\s+/i);
     const editSession = this.store.get(`edit:${userId}`);
@@ -62,7 +119,7 @@ export class Bot {
       const hash = createHash('sha256').update(buffer).digest('hex');
       const previous = this.store.byHash(hash, userId);
       if (previous && (!previous.spreadsheetId || previous.spreadsheetId === this.sheetId(userId))) {
-        if (previous.status === 'saved') await this.telegram.send(chatId, `Этот скриншот уже обработан. Строка ${previous.row}.`);
+        if (previous.status === 'saved') await this.telegram.send(chatId, await this.savedMessage(previous));
         else {
           if (validate(previous.order).errors.length) {
             const order = await this.ocr.recognize(buffer);
@@ -86,17 +143,25 @@ export class Bot {
   async callback(query) {
     const chat = query.message?.chat, userId = String(query.from?.id);
     if (!this.authorized(query.from, chat)) { await this.telegram.answer(query.id, 'Нет доступа.'); return; }
+    const direction=query.data?.match(/^direction:(USDT|USDC):([a-f0-9]{12})$/);
+    if(direction){
+      await this.telegram.answer(query.id).catch(()=>{});
+      const draft=this.store.draft(direction[2],userId);
+      if(!draft||draft.status!=='pending'||draft.chatId!==String(chat.id))return;
+      if(draft.order.fromAsset){await this.telegram.send(chat.id,'Направление уже выбрано. Для исправления открой /pending.');return;}
+      const order={...draft.order,fromAsset:direction[1],toAsset:direction[1]==='USDT'?'USDC':'USDT'};
+      await this.store.edit(draft.id,userId,order);await this.conversionPrompt({...draft,order},0);return;
+    }
     const match = query.data?.match(/^(save|edit|cancel):([a-f0-9]{12})$/);
     if (!match) { await this.telegram.answer(query.id); return; }
     const [, action, id] = match, draft = this.store.draft(id, userId);
     // A stale callback acknowledgement must never prevent reconciliation of a saved write.
     await this.telegram.answer(query.id).catch(() => {});
     if (!draft || draft.chatId !== String(chat.id)) { await this.telegram.send(chat.id, 'Ордер не найден.'); return; }
-    if (draft.status !== 'pending') { await this.telegram.send(chat.id, draft.status === 'saved' ? `Уже обработан. Строка ${draft.row}.` : 'Ордер отменён.'); return; }
+    if (draft.status !== 'pending') { await this.telegram.send(chat.id, draft.status === 'saved' ? await this.savedMessage(draft) : 'Ордер отменён.'); return; }
     if (action === 'cancel') { await this.store.finish(id, userId, 'cancelled'); await this.telegram.send(chat.id, 'Ордер отменён.'); return; }
     if (action === 'edit') {
-      const prompt = await this.telegram.send(chat.id, `Ответь на это сообщение исправленными полями, каждое с новой строки.\nНапример:\nfiat=660\nnominal=14.32\nfee=0.07\ntotal=14.25\n\nПоля: ${FIELDS.join(', ')}\nside: buy/sell. createdAt: 2026-11-11 02:22:26.\nОтмена: /cancel`, { force_reply: true, selective: true });
-      await this.store.set(`edit:${userId}`, JSON.stringify({ id, messageId: prompt.message_id })); return;
+      await this.editPrompt(draft);return;
     }
     const check = validate(draft.order);
     if (check.errors.length) { await this.show(draft); return; }
@@ -112,6 +177,7 @@ export class Bot {
       await this.telegram.send(chat.id, `В строке ${result.row} уже есть сделка с теми же датой, типом, суммой и курсом. Проверь её вручную: новый ордер не добавлен.`, buttons(id, draft.order)); return;
     }
     await this.store.finish(id, userId, 'saved', result.row);
-    await this.telegram.send(chat.id, result.existing ? `Ордер уже есть в таблице, строка ${result.row}. Повтор не добавлен.` : `✅ Ордер записан в строку ${result.row}.`);
+    const sheet=result.sheetName?` Лист «${result.sheetName}».`:'';
+    await this.telegram.send(chat.id, (result.existing ? `Ордер уже есть в таблице, строка ${result.row}. Повтор не добавлен.` : `✅ Ордер записан в строку ${result.row}.`)+sheet);
   }
 }

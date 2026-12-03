@@ -54,7 +54,7 @@ test('Повреждённая надпись валюты без двух пр�
     const input = currencyBadge(); input.hryvniaFields = evidence;
     const order = parseOcr(input);
     assert.equal(order.currency, null);
-    assert.ok(validate(order).errors.includes('поддерживаются только USDT / UAH'));
+    assert.ok(validate(order).errors.includes('поддерживаются только USDT/UAH и USDC/UAH'));
   }
 });
 
@@ -64,7 +64,7 @@ test('Явная другая валюта у способа оплаты бло
     for (const word of input.words) if (word.x > 0.83 && word.y > 0.49 && word.y < 0.52) word.text = code;
     const order = parseOcr(input);
     assert.equal(order.currency, null, code);
-    assert.ok(validate(order).errors.includes('поддерживаются только USDT / UAH'), code);
+    assert.ok(validate(order).errors.includes('поддерживаются только USDT/UAH и USDC/UAH'), code);
   }
 });
 

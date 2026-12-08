@@ -135,6 +135,28 @@ export class Ocr {
     const left = Math.floor(width * 0.46);
     await read(this.workers[1], await sharp(normalized).extract({ left, top: 0, width: width - left, height }).png().toBuffer(), left);
     if (!words.length) throw new Error('На изображении не удалось прочитать текст.');
+    // In a conversion dialog the multilingual pass can read USDT as Cyrillic
+    // gibberish. Read each printed coin label independently in English, anchored
+    // to a plain amount INSIDE the dialog, never to the dimmed wallet behind it.
+    const dialogRows = groupRows(words.filter(w => w.source === 'full'));
+    const dialog = dialogRows.findLast(row => /Подтвердить\s+ордер|Підтвердити\s+ордер|Confirm\s+order/iu.test(row.text));
+    if (dialog) {
+      const end = Math.min(dialog.cy + 0.34, ...dialogRows.filter(row => row.cy > dialog.cy && FEE_LABEL.test(row.text)).map(row => row.cy - 0.012));
+      const amounts = groupRows(words.filter(w => w.source === 'right')).filter(row => row.cy > dialog.cy + 0.01 && row.cy < end && /^\d+(?:[,.]\d+)?(?:\s+USD[TC])?$/i.test(row.text.trim()));
+      try {
+        await this.workers[1].setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE });
+        for (const row of amounts.slice(0, 2)) {
+          const top = Math.max(0, Math.floor(Math.min(...row.words.map(w => w.y)) * height) - Math.ceil(height * 0.008));
+          const bottom = Math.min(height, Math.ceil(Math.max(...row.words.map(w => w.y + w.height)) * height) + Math.ceil(height * 0.008));
+          const crop = await sharp(normalized).extract({ left: Math.floor(width * 0.105), top, width: Math.floor(width * 0.28), height: bottom - top }).png().toBuffer();
+          const { data } = await this.workers[1].recognize(crop);
+          const asset = data.text.trim().toUpperCase();
+          if (data.confidence >= 50 && /^USD[TC]$/.test(asset)) words.push({ text: asset, confidence: data.confidence, x: 0.105, y: row.cy - 0.007, width: 0.28, height: 0.014, source: 'full' });
+        }
+      } finally {
+        await this.workers[1].setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+      }
+    }
     const completedBadge = await hasCompletionBadge(color, words, width, height);
     // Small numeric crops avoid merging the currency glyph into the amount.
     const labels = groupRows(words.filter(w => w.source === 'full' && w.x < 0.46));

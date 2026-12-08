@@ -97,7 +97,7 @@ export class Bot {
       return;
     }
     if (['/start', '/help'].includes(command)) {
-      await this.telegram.send(chatId, 'Отправь скриншот Binance P2P ордера USDT/UAH, USDC/UAH или конвертации USDT ↔ USDC. Лучше как файл без сжатия. Для конвертации биржевой ID не нужен: я предложу сегодняшнюю дату по Киеву, ты подтвердишь или изменишь её, затем проверишь суммы и подтвердишь выполненный обмен.\n\n/convert — подсказка и ручной ввод конвертации\n/table — твоя таблица\n/pending — твои незаписанные операции\n/stats — общая статистика\n/refresh — обновить месяцы после ручных изменений\n/id — твой ID\n/cancel — выйти из режима исправления\n\nПокупка: nominal − fee = total. Продажа: nominal + fee = total.'); return;
+      await this.telegram.send(chatId, 'Отправь скриншот Binance P2P ордера USDT/UAH, USDC/UAH или конвертации USDT ↔ USDC. Лучше как файл без сжатия. Для конвертации нужен скрин с открытым окном «Подтвердить ордер», где видны обе монеты, обе суммы и комиссия. Биржевой ID не нужен: я предложу дату по Киеву, ты подтвердишь или изменишь её, затем проверишь суммы и подтвердишь выполненный обмен.\n\n/convert — подсказка и ручной ввод конвертации\n/table — твоя таблица\n/pending — твои незаписанные операции\n/stats — общая статистика\n/refresh — обновить месяцы после ручных изменений\n/id — твой ID\n/cancel — выйти из режима исправления\n\nПокупка: nominal − fee = total. Продажа: nominal + fee = total.'); return;
     }
     if (command === '/cancel') { await this.store.set(`edit:${userId}`, '');await this.store.set(`convert:${userId}`,'');await this.store.set(`conversion-date:${userId}`,''); await this.telegram.send(chatId, 'Ввод данных закрыт.'); return; }
     if (command === '/table') { try{const client=this.personalSheets(userId),url=client.tableUrl?await client.tableUrl():`https://docs.google.com/spreadsheets/d/${this.sheetId(userId)}/edit`;await this.telegram.send(chatId,`Твоя таблица: ${url}`);}catch(error){await this.telegram.send(chatId,error.message);}return; }
@@ -106,7 +106,7 @@ export class Bot {
     if (command === '/convert') {
       const draft={id:randomBytes(6).toString('hex'),userId,chatId,hash:`manual-${randomBytes(12).toString('hex')}`,spreadsheetId:this.sheetId(userId),order:{side:'convert',status:'completed',feeFrom:0,feeTo:0,fiatFee:0}};
       await this.store.create(draft);await this.store.set(`edit:${userId}`,'');await this.store.set(`convert:${userId}`,'');
-      await this.telegram.send(chatId,'Пришли скриншот конвертации — можно экран с суммами или «Подтвердить ордер». Биржевой ID не нужен. Я спрошу дату и покажу итоговые суммы. Нажимай подтверждение записи только после выполненного обмена.\n\nЕсли удобнее ввести вручную, выбери направление:',{inline_keyboard:[[{text:'USDT → USDC',callback_data:`direction:USDT:${draft.id}`},{text:'USDC → USDT',callback_data:`direction:USDC:${draft.id}`}]]});return;
+      await this.telegram.send(chatId,'Пришли полный скриншот с открытым окном «Подтвердить ордер»: обе монеты, обе суммы и строка комиссии. Отправляй как файл без сжатия. Биржевой ID не нужен. Я спрошу дату и покажу суммы. Нажимай подтверждение записи только после выполненного обмена.\n\nЕсли удобнее ввести вручную, выбери направление:',{inline_keyboard:[[{text:'USDT → USDC',callback_data:`direction:USDT:${draft.id}`},{text:'USDC → USDT',callback_data:`direction:USDC:${draft.id}`}]]});return;
     }
     if (command === '/pending') {
       const drafts = this.store.pending(userId);
@@ -156,8 +156,14 @@ export class Bot {
       if (previous && (!previous.spreadsheetId || previous.spreadsheetId === this.sheetId(userId))) {
         if (previous.status === 'saved') await this.telegram.send(chatId, await this.savedMessage(previous));
         else {
-          if (validate(previous.order).errors.length&&!previous.order.reviewRequired) {
-            const order = await this.ocr.recognize(buffer);
+          const retryOrder=previous.order.reviewRequired?{...previous.order,status:'completed',dateConfirmed:true,userConfirmed:true}:previous.order;
+          if (validate(retryOrder).errors.length) {
+            let order = await this.ocr.recognize(buffer);
+            if(order.side==='convert'&&previous.order.reviewRequired){
+              order=prepareConversionReview(order,{hash,userId,now:this.now()});
+              order={...order,orderId:previous.order.orderId,internalId:previous.order.internalId,userConfirmed:false};
+              if(validDate(previous.order.createdAt))Object.assign(order,{createdAt:previous.order.createdAt,timeSource:previous.order.timeSource,dateConfirmed:previous.order.dateConfirmed});
+            }
             await this.store.edit(previous.id, userId, order);
             previous.order = order;
           }

@@ -40,7 +40,10 @@ export function parseConversionOcr(result,rows,rightRows){
   const amount=readRight!==null&&readFull!==null&&readRight.toFixed(8)!==readFull.toFixed(8)?null:readRight??readFull;
   return [{row,asset:assets[0],amount}];
  });
- const fromLabel=active.find(r=>FROM.test(left(r))),toLabel=active.find(r=>TO.test(left(r)));
+ // Footer icons can be OCR'd as the one-letter label «В». Direction labels
+ // must precede the amounts; a bottom navigation icon must not steal the target.
+ const lastAmountY=amounts.at(-1)?.row.cy??start;
+ const fromLabel=active.find(r=>r.cy<=lastAmountY+.01&&FROM.test(left(r))),toLabel=active.find(r=>r.cy<=lastAmountY+.01&&TO.test(left(r)));
  const next=(label)=>label&&amounts.find(a=>a.row.cy>=label.cy-.01&&a.row.cy-label.cy<.09);
  const from=fromLabel?next(fromLabel):amounts[0],to=toLabel?next(toLabel):amounts.find(a=>a.row.cy>(from?.row.cy??0)&&a.asset!==from?.asset);
  // Keep incomplete conversion receipts as drafts; validation still blocks saving.

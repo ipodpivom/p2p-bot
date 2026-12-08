@@ -85,3 +85,18 @@ test('Screenshot conversion follows confirmation, user isolation and duplicate p
  assert.equal(writes.length,1);assert.equal(writes[0].id,'42');assert.equal(writes[0].order.toTotal,50.01234567);
  await bot.handle(click(42));await bot.handle(message);assert.equal(writes.length,1);
 });
+
+test('Separate English asset reading recovers a USDT label misread as Cyrillic in a conversion modal',()=>{
+ const input=JSON.parse(readFileSync(new URL('fixtures/convert-modal-assets.json',import.meta.url)));
+ const order=parseOcr(input);assert.equal(order.fromAsset,'USDT');assert.equal(order.fromTotal,100);assert.equal(order.toAsset,'USDC');assert.equal(order.toTotal,99.86);
+ assert.equal(order.feeFrom,0);assert.equal(order.feeTo,0);
+ // The underlying numeric text alone does not justify inventing the source coin.
+ input.words=input.words.filter(w=>!(w.source==='full'&&w.x===.105&&w.text==='USDT'));
+ assert.equal(parseOcr(input).fromAsset,null);
+});
+
+test('A footer icon read as the one-letter target label does not hide the target amount',()=>{
+ const input=JSON.parse(readFileSync(new URL('fixtures/convert-confirm.json',import.meta.url)));
+ input.words.push({text:'В',x:.07,y:.91,width:.02,height:.015,confidence:90,source:'full'});
+ const order=parseOcr(input);assert.equal(order.fromAsset,'USDT');assert.equal(order.toAsset,'USDC');assert.ok(order.toTotal>0);
+});

@@ -66,15 +66,16 @@ export function preview(order, id) {
   if(order.side==='convert'&&order.reviewRequired){
     const date=order.createdAt.slice(0,10).split('-').reverse().join('.');
     const source={capture:'со скриншота',current:'предложено по времени отправки',receipt:'из деталей обмена',manual:'указано тобой'}[order.timeSource]??'для учета';
+    const ready=!validate({...order,status:'completed',dateConfirmed:true,userConfirmed:true}).errors.length;
     return [`Конвертация ${id}`,
       `Списано: ${order.fromTotal??'не распознано'} ${order.fromAsset??''}`,
       `Получено: ${order.toTotal??'не распознано'} ${order.toAsset??''}`,
-      ...(order.feesUnspecified?['Отдельная комиссия на скриншоте не указана. Подтверди итоговое списание и получение с учетом всех комиссий.']:[`Комиссия: ${order.feeFrom} ${order.fromAsset} / ${order.feeTo} ${order.toAsset}`]),
+      ...(!ASSETS.includes(order.fromAsset)||!ASSETS.includes(order.toAsset)?['Комиссию проверю после распознавания обеих монет.']:order.feesUnspecified?['Отдельная комиссия на скриншоте не указана. Подтверди итоговое списание и получение с учетом всех комиссий.']:[`Комиссия: ${order.feeFrom} ${order.fromAsset} / ${order.feeTo} ${order.toAsset}`]),
       `Дополнительные расходы, ₴: ${order.fiatFee??0}`,
       `Время для учета: ${order.createdAt.slice(11)} (${source}; можно изменить вместе с датой).`,
       order.dateConfirmed?`Дата: ${date}`:`Конвертация произошла ${date}?`,
       ...(order.dateConfirmed?result.errors.filter(e=>!e.includes('подтверди выполнение')&&!e.includes('нужно подтверждение')&&!e.includes('нужна уже выполненная')).map(e=>`❗ ${e}`):[]),
-      order.dateConfirmed?'Нажми «Обмен выполнен — записать», только если обмен уже состоялся и указанные суммы совпадают с итоговыми.':'После выбора даты проверь суммы и подтверди выполненный обмен.'].join('\n');
+      order.dateConfirmed?(ready?'Нажми «Обмен выполнен — записать», только если обмен уже состоялся и указанные суммы совпадают с итоговыми.':'Не все данные прочитаны. Нажми «Исправить суммы» или пришли этот скриншот ещё раз.'):'После выбора даты проверь суммы и подтверди выполненный обмен.'].join('\n');
   }
   if (order.side === 'convert' && order.captureKind === 'quote') return [`Предварительная конвертация ${id}`,
     `Из: ${order.fromTotal ?? 'не распознано'} ${order.fromAsset ?? ''}`,

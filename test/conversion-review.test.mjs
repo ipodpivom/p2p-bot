@@ -89,3 +89,18 @@ test('Manual conversion also accepts a dash in place of an exchange ID',async t=
  const order=c.store.draft(draft.id,'42').order;assert.match(order.orderId,/^BOTCONV_/);assert.deepEqual(validate(order).errors,[]);
  await c.bot.handle(c.click(draft,'save'));assert.equal(c.writes.length,1);
 });
+
+test('Re-sending a broken conversion re-runs OCR and keeps the chosen date and internal ID',async t=>{
+ const c=context(t);let calls=0;
+ c.bot.ocr.recognize=async()=>++calls===1?{...quote(),fromAsset:null,fromTotal:null}:quote();
+ await c.bot.handle(c.image());const draft=c.store.pending('42')[0];
+ assert.ok(!c.sent.at(-1).text.includes('0 null'));
+ await c.bot.handle(c.click(draft,'convdateedit'));await c.bot.handle(c.reply('01.12.2026 15:40'));
+ assert.ok(c.sent.at(-1).text.includes('Не все данные прочитаны'));
+ assert.ok(!c.sent.at(-1).text.includes('Нажми «Обмен выполнен'));
+ c.nextDay();await c.bot.handle(c.image());const repaired=c.store.draft(draft.id,'42');
+ assert.equal(calls,2);assert.equal(c.store.pending('42').length,1);assert.equal(repaired.order.orderId,draft.order.orderId);
+ assert.equal(repaired.order.createdAt,'2026-12-01 15:40:00');assert.equal(repaired.order.dateConfirmed,true);assert.equal(repaired.order.userConfirmed,false);
+ assert.equal(repaired.order.fromAsset,'USDT');assert.equal(repaired.order.fromTotal,100);
+ await c.bot.handle(c.click(draft,'convsave'));assert.equal(c.writes.length,1);
+});

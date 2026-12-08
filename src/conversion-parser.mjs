@@ -48,6 +48,8 @@ export function parseConversionOcr(result,rows,rightRows){
  const completed=!quote&&rows.some(r=>!/(?:^|\s)(?:не|not|pending|отмен\p{L}*|скасован\p{L}*)(?=\s|$)/iu.test(r.text)&&r.words.some(w=>COMPLETE.test(w.text)||result.completedBadge===true&&/^Завершити$/iu.test(w.text)));
  const order={side:'convert',status:completed?'completed':null,fromAsset:from?.asset??null,fromTotal:from?.amount??null,
   toAsset:to?.asset??null,toTotal:to?.amount??null,feeFrom:null,feeTo:null,fiatFee:0,orderId:null,createdAt:null,captureKind:quote?'quote':'conversion'};
+ const clock=rows.filter(r=>r.cy<.07).flatMap(r=>r.words).find(w=>/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(w.text));
+ if(clock)order.captureTime=clock.text.padStart(5,'0')+':00';
  const feeRows=active.filter(r=>FEE.test(left(r)));
  const fees=[];
  for(const row of feeRows){

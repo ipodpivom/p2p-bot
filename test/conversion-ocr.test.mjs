@@ -79,6 +79,9 @@ test('Screenshot conversion follows confirmation, user isolation and duplicate p
  assert.ok(preview(draft.order,draft.id).includes('Конвертация'));
  const click=user=>({callback_query:{id:'cb',from:{id:user},message:{chat:{id:user,type:'private'}},data:`save:${draft.id}`}});
  await bot.handle(click(77));assert.equal(writes.length,0);
- await bot.handle(click(42));assert.equal(writes.length,1);assert.equal(writes[0].id,'42');assert.equal(writes[0].order.toTotal,50.01234567);
+ await bot.handle(click(42));assert.equal(writes.length,0);
+ await bot.handle({callback_query:{id:'date',from:{id:42},message:{chat:{id:42,type:'private'}},data:`convdate:${draft.id}`}});
+ await bot.handle({callback_query:{id:'confirmed',from:{id:42},message:{chat:{id:42,type:'private'}},data:`convsave:${draft.id}`}});
+ assert.equal(writes.length,1);assert.equal(writes[0].id,'42');assert.equal(writes[0].order.toTotal,50.01234567);
  await bot.handle(click(42));await bot.handle(message);assert.equal(writes.length,1);
 });

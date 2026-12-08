@@ -25,7 +25,9 @@ export function dateSerial(text) {
 export function validate(order) {
   const errors = [], warnings = [];
   if (order.side === 'convert') {
-    if (order.captureKind === 'quote') errors.push('Это предварительный экран обмена. Пришли скриншот выполненной конвертации из истории Binance с датой и ID.');
+    if (order.reviewRequired&&!order.dateConfirmed) errors.push('подтверди дату конвертации');
+    if (order.reviewRequired&&!order.userConfirmed) errors.push('подтверди выполнение обмена и итоговые суммы');
+    if (order.captureKind === 'quote'&&!(order.reviewRequired&&order.dateConfirmed&&order.userConfirmed)) errors.push('нужно подтверждение, что обмен выполнен и суммы совпадают с итоговыми');
     if (order.status !== 'completed') errors.push('нужна уже выполненная конвертация');
     if (!ASSETS.includes(order.fromAsset) || !ASSETS.includes(order.toAsset) || order.fromAsset === order.toAsset) errors.push('конвертация должна быть между USDT и USDC');
     for (const field of ['fromTotal','toTotal']) if (!Number.isFinite(Number(order[field])) || Number(order[field]) <= 0) errors.push(`${field}: нужно число больше нуля`);
@@ -61,6 +63,19 @@ export function validate(order) {
 const labels = { asset: 'Монета', side: 'Тип', fiat: 'Сумма, ₴', price: 'Курс ордера', nominal: 'Номинал без комиссии', fee: 'Комиссия', total: 'Зачислено / списано', orderId: '№ ордера', createdAt: 'Дата и время', counterparty: 'Контрагент' };
 export function preview(order, id) {
   const result = validate(order);
+  if(order.side==='convert'&&order.reviewRequired){
+    const date=order.createdAt.slice(0,10).split('-').reverse().join('.');
+    const source={capture:'со скриншота',current:'предложено по времени отправки',receipt:'из деталей обмена',manual:'указано тобой'}[order.timeSource]??'для учета';
+    return [`Конвертация ${id}`,
+      `Списано: ${order.fromTotal??'не распознано'} ${order.fromAsset??''}`,
+      `Получено: ${order.toTotal??'не распознано'} ${order.toAsset??''}`,
+      ...(order.feesUnspecified?['Отдельная комиссия на скриншоте не указана. Подтверди итоговое списание и получение с учетом всех комиссий.']:[`Комиссия: ${order.feeFrom} ${order.fromAsset} / ${order.feeTo} ${order.toAsset}`]),
+      `Дополнительные расходы, ₴: ${order.fiatFee??0}`,
+      `Время для учета: ${order.createdAt.slice(11)} (${source}; можно изменить вместе с датой).`,
+      order.dateConfirmed?`Дата: ${date}`:`Конвертация произошла ${date}?`,
+      ...(order.dateConfirmed?result.errors.filter(e=>!e.includes('подтверди выполнение')&&!e.includes('нужно подтверждение')&&!e.includes('нужна уже выполненная')).map(e=>`❗ ${e}`):[]),
+      order.dateConfirmed?'Нажми «Обмен выполнен — записать», только если обмен уже состоялся и указанные суммы совпадают с итоговыми.':'После выбора даты проверь суммы и подтверди выполненный обмен.'].join('\n');
+  }
   if (order.side === 'convert' && order.captureKind === 'quote') return [`Предварительная конвертация ${id}`,
     `Из: ${order.fromTotal ?? 'не распознано'} ${order.fromAsset ?? ''}`,
     `В: ${order.toTotal ?? 'не распознано'} ${order.toAsset ?? ''}`,

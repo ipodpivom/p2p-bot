@@ -3,6 +3,7 @@ import { preview, validate, applyEdit, fieldsFor, number, validDate } from './or
 const conversionSteps=['fromTotal','toTotal','feeFrom','feeTo','fiatFee','createdAt','orderId'];
 
 export function buttons(id, order) {
+  if (order.captureKind === 'quote') return { inline_keyboard: [[{text:'Отмена',callback_data:`cancel:${id}`}]] };
   const rows = [];
   if (!validate(order).errors.length) rows.push([{ text: '✅ Записать в таблицу', callback_data: `save:${id}` }]);
   rows.push([{ text: '✏ Исправить', callback_data: `edit:${id}` }, { text: 'Отмена', callback_data: `cancel:${id}` }]);
@@ -74,7 +75,7 @@ export class Bot {
       return;
     }
     if (['/start', '/help'].includes(command)) {
-      await this.telegram.send(chatId, 'Отправь полный скриншот завершённого Binance P2P ордера USDT/UAH или USDC/UAH. Лучше как файл без сжатия. Я покажу поля для подтверждения и запишу ордер в твою личную таблицу.\n\n/convert — добавить выполненную конвертацию\n/table — твоя таблица\n/pending — твои незаписанные ордера\n/stats — общая статистика\n/refresh — обновить месяцы после ручных изменений\n/id — твой ID\n/cancel — выйти из режима исправления\n\nПокупка: nominal − fee = total. Продажа: nominal + fee = total.'); return;
+      await this.telegram.send(chatId, 'Отправь полный скриншот завершённого Binance P2P ордера USDT/UAH, USDC/UAH или выполненной конвертации USDT ↔ USDC. Лучше как файл без сжатия. Я покажу данные и кнопку подтверждения, затем запишу операцию в твою личную таблицу. Для обмена нужен результат из истории Binance с датой, ID и комиссией.\n\n/convert — подсказка и ручной ввод конвертации\n/table — твоя таблица\n/pending — твои незаписанные операции\n/stats — общая статистика\n/refresh — обновить месяцы после ручных изменений\n/id — твой ID\n/cancel — выйти из режима исправления\n\nПокупка: nominal − fee = total. Продажа: nominal + fee = total.'); return;
     }
     if (command === '/cancel') { await this.store.set(`edit:${userId}`, '');await this.store.set(`convert:${userId}`,''); await this.telegram.send(chatId, 'Ввод данных закрыт.'); return; }
     if (command === '/table') { try{const client=this.personalSheets(userId),url=client.tableUrl?await client.tableUrl():`https://docs.google.com/spreadsheets/d/${this.sheetId(userId)}/edit`;await this.telegram.send(chatId,`Твоя таблица: ${url}`);}catch(error){await this.telegram.send(chatId,error.message);}return; }
@@ -83,7 +84,7 @@ export class Bot {
     if (command === '/convert') {
       const draft={id:randomBytes(6).toString('hex'),userId,chatId,hash:`manual-${randomBytes(12).toString('hex')}`,spreadsheetId:this.sheetId(userId),order:{side:'convert',status:'completed',feeFrom:0,feeTo:0,fiatFee:0}};
       await this.store.create(draft);await this.store.set(`edit:${userId}`,'');await this.store.set(`convert:${userId}`,'');
-      await this.telegram.send(chatId,'Записываем уже выполненную конвертацию. Выбери направление:',{inline_keyboard:[[{text:'USDT → USDC',callback_data:`direction:USDT:${draft.id}`},{text:'USDC → USDT',callback_data:`direction:USDC:${draft.id}`}]]});return;
+      await this.telegram.send(chatId,'Просто пришли полный скриншот выполненной конвертации из истории Binance: суммы, комиссия, дата и ID. Я распознаю его и покажу кнопку подтверждения. Экран «Подтвердить ордер» — предварительный, для записи нужен результат обмена.\n\nЕсли удобнее ввести вручную, выбери направление:',{inline_keyboard:[[{text:'USDT → USDC',callback_data:`direction:USDT:${draft.id}`},{text:'USDC → USDT',callback_data:`direction:USDC:${draft.id}`}]]});return;
     }
     if (command === '/pending') {
       const drafts = this.store.pending(userId);

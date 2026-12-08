@@ -92,6 +92,16 @@ test('Украинские подписи продажи не меняют уч�
   assert.deepEqual(validate(order).errors, []);
 });
 
+test('Цена читается при потере украинской і; комиссия читается из повторно распознанной подписи',()=>{
+ const input=ukrainian();
+ for(const word of input.words){
+  if(word.text==='Ціна')word.text='Цна';
+  if(word.text==='Комісія')word.text='комісія';
+ }
+ const order=parseOcr(input);
+ assert.equal(order.price,46.28);assert.equal(order.fee,.07);assert.deepEqual(validate(order).errors,[]);
+});
+
 test('Тёмный RGBA PNG остаётся видимым после подготовки для OCR', async () => {
   const width=500, height=700, pixels=Buffer.alloc(width*height*4);
   for(let y=0;y<height;y++)for(let x=0;x<width;x++) {

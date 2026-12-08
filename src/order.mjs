@@ -25,10 +25,12 @@ export function dateSerial(text) {
 export function validate(order) {
   const errors = [], warnings = [];
   if (order.side === 'convert') {
+    if (order.captureKind === 'quote') errors.push('Это предварительный экран обмена. Пришли скриншот выполненной конвертации из истории Binance с датой и ID.');
     if (order.status !== 'completed') errors.push('нужна уже выполненная конвертация');
     if (!ASSETS.includes(order.fromAsset) || !ASSETS.includes(order.toAsset) || order.fromAsset === order.toAsset) errors.push('конвертация должна быть между USDT и USDC');
     for (const field of ['fromTotal','toTotal']) if (!Number.isFinite(Number(order[field])) || Number(order[field]) <= 0) errors.push(`${field}: нужно число больше нуля`);
-    for (const field of ['feeFrom','feeTo','fiatFee']) if (order[field] != null && (!Number.isFinite(Number(order[field])) || Number(order[field]) < 0)) errors.push(`${field}: нужно число не меньше нуля`);
+    for (const field of ['feeFrom','feeTo']) if (order[field] == null || !Number.isFinite(Number(order[field])) || Number(order[field]) < 0) errors.push(`${field}: укажи комиссию или 0, если её не было`);
+    if (order.fiatFee != null && (!Number.isFinite(Number(order.fiatFee)) || Number(order.fiatFee) < 0)) errors.push('fiatFee: нужно число не меньше нуля');
     if (!validDate(order.createdAt)) errors.push('createdAt: YYYY-MM-DD HH:mm:ss');
     if (typeof order.orderId !== 'string' || !/^[A-Za-z0-9_-]{6,100}$/.test(order.orderId)) errors.push('orderId: укажи ID выполненной конвертации');
     return { errors, warnings };
@@ -59,11 +61,16 @@ export function validate(order) {
 const labels = { asset: 'Монета', side: 'Тип', fiat: 'Сумма, ₴', price: 'Курс ордера', nominal: 'Номинал без комиссии', fee: 'Комиссия', total: 'Зачислено / списано', orderId: '№ ордера', createdAt: 'Дата и время', counterparty: 'Контрагент' };
 export function preview(order, id) {
   const result = validate(order);
+  if (order.side === 'convert' && order.captureKind === 'quote') return [`Предварительная конвертация ${id}`,
+    `Из: ${order.fromTotal ?? 'не распознано'} ${order.fromAsset ?? ''}`,
+    `В: ${order.toTotal ?? 'не распознано'} ${order.toAsset ?? ''}`,
+    'Это экран до выполнения обмена. Суммы могут измениться.',
+    'Открой выполненную конвертацию в истории Binance и пришли её полный скриншот с датой, ID и комиссией. Этот экран в таблицу не записан.'].join('\n');
   if (order.side === 'convert') return [`Конвертация ${id}`,
     `Списано: ${order.fromTotal ?? 'не указано'} ${order.fromAsset ?? ''}`,
     `Получено: ${order.toTotal ?? 'не указано'} ${order.toAsset ?? ''}`,
-    `Комиссия в списываемой монете: ${order.feeFrom ?? 0}`,
-    `Комиссия в получаемой монете: ${order.feeTo ?? 0}`,
+    `Комиссия, ${order.fromAsset ?? 'списанная монета'}: ${order.feeFrom ?? 'не распознано'}`,
+    `Комиссия, ${order.toAsset ?? 'полученная монета'}: ${order.feeTo ?? 'не распознано'}`,
     `Дополнительные расходы, ₴: ${order.fiatFee ?? 0}`,
     `ID: ${order.orderId ?? 'не указано'}`, `Дата и время: ${order.createdAt ?? 'не указано'}`,
     ...result.errors.map(error=>`❗ ${error}`),

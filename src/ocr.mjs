@@ -3,7 +3,7 @@ import { createWorker, PSM } from 'tesseract.js';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { mkdir, copyFile } from 'node:fs/promises';
-import { groupRows } from './parser.mjs';
+import { groupRows, PRICE_LABEL, FEE_LABEL } from './parser.mjs';
 const require = createRequire(import.meta.url);
 
 // Normalized 16x20 mask of Binance's hryvnia glyph. Match pixels before removing it:
@@ -139,11 +139,35 @@ export class Ocr {
     // Small numeric crops avoid merging the currency glyph into the amount.
     const labels = groupRows(words.filter(w => w.source === 'full' && w.x < 0.46));
     const values = groupRows(words.filter(w => w.x > 0.46));
+    // Sparse OCR can omit the whole fee label. Re-read the printed label next to
+    // the last coin amount before payment/order details; never infer a fee by subtraction.
+    if (!labels.some(row => FEE_LABEL.test(row.text))) {
+      const priceRow = labels.find(row => PRICE_LABEL.test(row.text));
+      const boundary = Math.min(...labels.filter(row => row.cy > (priceRow?.cy ?? 0.25) && /Способ|Спосіб|Payment|№|ордера|ордеру|Order/i.test(row.text)).map(row => row.cy), 0.85);
+      const candidate = values.filter(row => /\d/.test(row.text) && /\bUSD[TC]\b/i.test(row.text) && row.cy > (priceRow?.cy ?? 0.25) + 0.02 && row.cy < boundary - 0.01).at(-1);
+      if (candidate) {
+        try {
+          await this.workers[0].setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE });
+          for (const padding of [0.0205, 0.016, 0.012]) {
+            const top = Math.max(0, Math.floor((candidate.cy - padding) * height));
+            const bottom = Math.min(height, Math.ceil((candidate.cy + padding - 0.001) * height));
+            const crop = await sharp(normalized).extract({ left: Math.floor(width * 0.05), top, width: Math.floor(width * 0.4), height: bottom - top }).png().toBuffer();
+            const { data } = await this.workers[0].recognize(crop);
+            if (data.confidence >= 40 && FEE_LABEL.test(data.text)) {
+              words.push({ text: data.text.trim(), confidence: data.confidence, x: 0.05, y: candidate.cy - 0.007, width: 0.3, height: 0.014, source: 'full' });
+              break;
+            }
+          }
+        } finally {
+          await this.workers[0].setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+        }
+      }
+    }
     const money = {};
     const hryvniaFields = [];
     try {
       await this.workers[1].setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE, tessedit_char_whitelist: '0123456789.,' });
-      for (const [field, pattern] of [['fiat', /ф[иі]ат|fiat/i], ['price', /Цена|Ціна|Price/i]]) {
+      for (const [field, pattern] of [['fiat', /ф[иі]ат|fiat/i], ['price', PRICE_LABEL]]) {
         const label = labels.find(r => pattern.test(r.text));
         if (!label) continue;
         const value = values.filter(r => /\d/.test(r.text) && Math.abs(r.cy - label.cy) <= 0.03)

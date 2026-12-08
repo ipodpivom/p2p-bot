@@ -1,4 +1,9 @@
 import { number, round } from './order.mjs';
+import { parseConversionOcr } from './conversion-parser.mjs';
+
+// OCR can lose the narrow Ukrainian і, or read it as a Latin letter.
+export const PRICE_LABEL = /(?:^|\s)(?:Цена|Ц[іiїl1!]?на|Price)(?=\s|$)/iu;
+export const FEE_LABEL = /Ком[иіi!l1]?с|Fee/iu;
 
 export function groupRows(words) {
   const rows = [];
@@ -15,11 +20,13 @@ export function parseOcr(result) {
   const words = result.words.filter(w => w.text?.trim());
   const full = words.filter(w => w.source !== 'right'), right = words.filter(w => w.source === 'right');
   const rows = groupRows(full), rightRows = groupRows(right.length ? right : full.filter(w => w.x > 0.46));
+  const conversion = parseConversionOcr(result,rows,rightRows);
+  if (conversion) return conversion;
   const text = rows.map(r => r.text).join('\n');
   const allText = words.map(w => w.text).join(' ');
   const leftText = row => row.words.filter(w => w.x < 0.46).map(w => w.text).join(' ');
   const findLabel = regex => rows.find(r => regex.test(leftText(r)));
-  const amountLabel = findLabel(/ф[иі]ат|fiat/i), priceLabel = findLabel(/Цена|Ціна|Price/i);
+  const amountLabel = findLabel(/ф[иі]ат|fiat/i), priceLabel = findLabel(PRICE_LABEL);
   const paymentLabel = findLabel(/Способ|Спосіб|Payment/i);
   const paymentCodes = words.filter(word => word.x > 0.83 && paymentLabel &&
     Math.abs(word.y + word.height / 2 - paymentLabel.cy) < 0.03)
@@ -60,7 +67,7 @@ export function parseOcr(result) {
   // The Russian pass reads the hryvnia sign more reliably (English can turn ₴660 into 2660).
   order.fiat = Object.hasOwn(result.money ?? {}, 'fiat') ? number(result.money.fiat) : numeric(alignedFull(amountLabel, 0.03) || aligned(amountLabel, 0.03));
   order.price = Object.hasOwn(result.money ?? {}, 'price') ? number(result.money.price) : numeric(alignedFull(priceLabel, 0.025) || aligned(priceLabel));
-  const feeLabel = findLabel(/Комисс|Коміс|Fee/i);
+  const feeLabel = findLabel(FEE_LABEL);
   const moneyAssets = rows.filter(row => row.cy >= (priceLabel?.cy ?? 0.25) - 0.015 && row.cy <= (feeLabel?.cy ?? 0.5) + 0.015)
     .flatMap(row => [...row.text.matchAll(/\bUSD[TC]\b/gi)].map(match => match[0].toUpperCase()));
   if (moneyAssets.some(asset => asset !== order.asset)) order.asset = null;
